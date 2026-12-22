@@ -2,6 +2,7 @@ import asyncio
 import os
 import random
 import subprocess
+from datetime import datetime
 from pathlib import Path
 import edge_tts
 import numpy as np
@@ -15,17 +16,10 @@ from moviepy import (
 )
 
 # ================= CONFIGURATION =================
-SCRIPT_TEXT = """
-Here is the truth about staying consistent online.
-Most people quit after two weeks because they chase perfection instead of volume.
-When you automate the boring parts like editing, captions, and voiceovers, you can focus purely on better ideas and hooks.
-Drop a follow if you want to build smarter systems.
-"""
-
-VOICE = "en-US-ChristopherNeural"
-TARGET_SIZE = (1080, 1920)
-MAX_DURATION = 60
-BG_MUSIC_VOLUME = 0.12
+DEFAULT_VOICE = "en-US-ChristopherNeural"  # Options: "en-IN-PrabhatNeural", "en-US-AriaNeural"
+TARGET_SIZE = (1080, 1920)                 # 9:16 Vertical for Reels / Shorts
+MAX_DURATION = 60                          # Cap at 60 seconds
+BG_MUSIC_VOLUME = 0.12                     # Keeps music quiet under voiceover
 
 BASE_DIR = Path(__file__).parent
 BG_DIR = BASE_DIR / "backgrounds"
@@ -36,14 +30,31 @@ MODELS_DIR = BASE_DIR / "models"
 OUT_DIR.mkdir(exist_ok=True)
 MODELS_DIR.mkdir(exist_ok=True)
 
-AUDIO_PATH = OUT_DIR / "voiceover.mp3"
-SRT_PATH = OUT_DIR / "captions.srt"
-OUTPUT_VIDEO = OUT_DIR / "final_reel.mp4"
+TIMESTAMP = datetime.now().strftime("%Y%m%d_%H%M%S")
+AUDIO_PATH = OUT_DIR / "temp_voiceover.mp3"
+SRT_PATH = OUT_DIR / "temp_captions.srt"
+TEMP_VIDEO = OUT_DIR / "temp_no_subs.mp4"
+OUTPUT_VIDEO = OUT_DIR / f"clipcraft_{TIMESTAMP}.mp4"
 # =================================================
 
 
+def get_script_from_user() -> str:
+    print("\n=== ClipCraft — Paste your script below ===")
+    print("When finished, type DONE on a new line and press Enter:\n")
+    lines = []
+    while True:
+        line = input()
+        if line.strip().upper() == "DONE":
+            break
+        lines.append(line)
+    script = "\n".join(lines).strip()
+    if not script:
+        raise ValueError("Script cannot be empty. Please enter at least one sentence.")
+    return script
+
+
 async def generate_voiceover(text: str, voice: str, out_path: Path):
-    print("1/4 Generating voiceover...")
+    print("\n1/4 Generating voiceover...")
     communicate = edge_tts.Communicate(text.strip(), voice)
     await communicate.save(str(out_path))
 
@@ -57,17 +68,19 @@ def format_timestamp(seconds: float) -> str:
 
 
 def generate_captions(audio_path: Path, srt_path: Path):
-    print("2/4 Transcribing word-timed captions (saving model to D:\\video maker\\models)...")
+    print("2/4 Transcribing word-timed captions (local FFmpeg decode)...")
     model = WhisperModel(
         "tiny",
         device="cpu",
         compute_type="int8",
         download_root=str(MODELS_DIR),
     )
-    raw = subprocess.check_output(["ffmpeg", "-i", str(audio_path), "-f", "s16le", "-ac", "1", "-ar", "16000", "-"], stderr=subprocess.DEVNULL)
+    raw = subprocess.check_output(
+        ["ffmpeg", "-i", str(audio_path), "-f", "s16le", "-ac", "1", "-ar", "16000", "-"],
+        stderr=subprocess.DEVNULL,
+    )
     audio = np.frombuffer(raw, np.int16).astype(np.float32) / 32768.0
     segments, _ = model.transcribe(audio, word_timestamps=True)
-
 
     lines = []
     idx = 1
@@ -95,7 +108,6 @@ def generate_captions(audio_path: Path, srt_path: Path):
         )
 
     srt_path.write_text("\n".join(lines), encoding="utf-8")
-    print(f"    Saved captions to {srt_path.name}")
 
 
 def resize_and_crop(clip, target_w, target_h):
@@ -166,10 +178,9 @@ def build_video():
 
     final_video = final_video.with_audio(final_audio)
 
-    temp_video = OUT_DIR / "temp_no_subs.mp4"
-    print("4/4 Rendering final MP4...")
+    print("4/4 Rendering final MP4 & burning captions...")
     final_video.write_videofile(
-        str(temp_video),
+        str(TEMP_VIDEO),
         fps=30,
         codec="libx264",
         audio_codec="aac",
@@ -179,16 +190,28 @@ def build_video():
     )
 
     srt_escaped = str(SRT_PATH).replace("\\", "/").replace(":", "\\:")
-    style = "FontName=Arial,FontSize=20,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,Alignment=2,MarginV=120"
-    cmd = (
-        f'ffmpeg -y -i "{temp_video}" -vf "subtitles=\'{srt_escaped}\':force_style=\'{style}\'" '
-        f'-c:a copy "{OUTPUT_VIDEO}"'
+    style = "FontName=Arial,FontSize=22,Bold=1,PrimaryColour=&H0000FFFF,OutlineColour=&H00000000,Outline=3,Alignment=2,MarginV=140"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-i", str(TEMP_VIDEO),
+            "-vf", f"subtitles='{srt_escaped}':force_style='{style}'",
+            "-c:a", "copy", str(OUTPUT_VIDEO),
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=True,
     )
-    os.system(cmd)
+
+    # Clean up temporary files
+    for temp_file in (AUDIO_PATH, SRT_PATH, TEMP_VIDEO):
+        if temp_file.exists():
+            temp_file.unlink()
+
     print(f"\nDONE! Your video is ready at: {OUTPUT_VIDEO}")
 
 
 if __name__ == "__main__":
-    asyncio.run(generate_voiceover(SCRIPT_TEXT, VOICE, AUDIO_PATH))
+    script_text = get_script_from_user()
+    asyncio.run(generate_voiceover(script_text, DEFAULT_VOICE, AUDIO_PATH))
     generate_captions(AUDIO_PATH, SRT_PATH)
     build_video()
