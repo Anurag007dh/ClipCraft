@@ -12,6 +12,7 @@ models/
 output/
 
 # Local media assets
+streams/
 backgrounds/*
 !backgrounds/.gitkeep
 music/*

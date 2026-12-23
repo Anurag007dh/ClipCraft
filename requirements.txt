@@ -1,4 +1,3 @@
-edge-tts
-faster-whisper
-moviepy>=2.0
 numpy
+yt-dlp
+faster-whisper
